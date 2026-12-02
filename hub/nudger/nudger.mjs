@@ -1,16 +1,13 @@
 // gpt-hub/nudger/nudger.mjs — background watcher that wakes the ChatGPT chat tab
 // (via Chrome DevTools Protocol) whenever a new task lands in the hub inbox.
 //
-// Утечка вкладок: раньше при несовпадении URL на каждую задачу открывалась НОВАЯ
-// вкладка и они накапливались (память росла). Теперь вкладка агента запоминается и
-// переиспользуется, поиск идёт по id беседы (/c/<uuid>), дубликаты закрываются на старте.
-//
-// Привязка к машине живёт в «Инструкциях проекта» ChatGPT (deviceName), поэтому текст
-// тычка по умолчанию нейтральный. При необходимости задайте свой через GPT_NUDGE_TEXT.
+// ВАЖНО ПРО ПАМЯТЬ: раньше на каждую задачу при несовпадении URL открывалась НОВАЯ
+// вкладка, и они накапливались. Теперь вкладка агента запоминается и переиспользуется,
+// сравнение идёт по id беседы (/c/<uuid>), а дубликаты закрываются при старте.
 import { chromium } from 'playwright-core'
-import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises'
+import { readdir, readFile, writeFile, mkdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { homedir } from 'node:os'
+import { homedir, hostname } from 'node:os'
 
 const HUB = process.env.GPT_HUB_ROOT || join(homedir(), 'gpt-hub')
 const CDP = process.env.GPT_CDP_URL || 'http://127.0.0.1:9222'
@@ -20,6 +17,25 @@ const POLL_MS = 3000
 const statePath = join(HUB, 'nudger', 'state.json')
 let nudged = {}
 try { nudged = JSON.parse(await readFile(statePath, 'utf8')) } catch {}
+
+// Автоповтор зависших задач: если ответа нет дольше RETRY_AFTER_MS — тыкаем снова.
+// Раньше задача, на которую чат не ответил (IN_PROGRESS, DEVICE_OFFLINE), висела вечно.
+const RETRY_AFTER_MS = Number(process.env.GPT_RETRY_AFTER_MS || 180000)
+const MAX_RETRIES = Number(process.env.GPT_MAX_RETRIES || 2)
+const retryState = new Map()
+let stateMtime = 0
+
+/** Перечитать state.json, если файл правили снаружи (ручная разблокировка повтора). */
+async function reloadStateIfChanged() {
+  try {
+    const st = await stat(statePath)
+    if (st.mtimeMs === stateMtime) return
+    stateMtime = st.mtimeMs
+    const raw = await readFile(statePath, 'utf8')
+    nudged = JSON.parse(raw)
+    console.log('[nudger] state.json перечитан с диска')
+  } catch {}
+}
 
 // Record our pid so the dsh plugin can detect and restart us.
 await mkdir(join(HUB, 'nudger'), { recursive: true })
@@ -36,6 +52,7 @@ const openedPages = new Map()
 async function saveState() {
   await mkdir(join(HUB, 'nudger'), { recursive: true })
   await writeFile(statePath, JSON.stringify(nudged, null, 2), 'utf8')
+  try { stateMtime = (await stat(statePath)).mtimeMs } catch {}
 }
 
 let browser
@@ -71,8 +88,25 @@ async function closeDuplicateChatTabs(b) {
 }
 
 /**
- * Close "foreign duplicates": tabs of the same conversation that are NOT the working
- * tab of an agent. They appear on double-open/prerender and each one holds memory.
+ * Закрыть «заблудившиеся» служебные вкладки ChatGPT (настройки/админка), которые
+ * остаются после ручных сессий и диагностики, и висят в памяти. Вкладки бесед и
+ * внутренние страницы приложения (runner.html, blob:) не трогаем.
+ */
+async function closeStrayServiceTabs(b) {
+  let closed = 0
+  for (const page of allPages(b)) {
+    if (page.isClosed()) continue
+    if (/^https:\/\/chatgpt\.com\/(settings|admin)(\/|\?|$)/.test(page.url())) {
+      try { await page.close(); closed++ } catch {}
+    }
+  }
+  if (closed > 0) console.log(`[nudger] closed ${closed} stray service tab(s)`)
+  return closed
+}
+
+/**
+ * Закрыть «чужие дубли»: вкладки той же беседы, которые НЕ являются рабочими
+ * вкладками агентов. Появляются при двойном открытии/пререндере и держат память.
  */
 async function closeForeignDuplicates(b, keepSet) {
   const keepIds = new Set()
@@ -92,22 +126,6 @@ async function closeForeignDuplicates(b, keepSet) {
   return closed
 }
 
-/**
- * Close stray ChatGPT service tabs (settings/admin) left over from manual sessions.
- * Chat tabs and app-internal pages (runner.html, blob:) are left alone.
- */
-async function closeStrayServiceTabs(b) {
-  let closed = 0
-  for (const page of allPages(b)) {
-    if (page.isClosed()) continue
-    if (/^https:\/\/chatgpt\.com\/(settings|admin)(\/|\?|$)/.test(page.url())) {
-      try { await page.close(); closed++ } catch {}
-    }
-  }
-  if (closed > 0) console.log(`[nudger] closed ${closed} stray service tab(s)`)
-  return closed
-}
-
 async function findAgentPage(agentId) {
   const b = await getBrowser()
   const targetUrl = agents[agentId]
@@ -117,9 +135,8 @@ async function findAgentPage(agentId) {
   const remembered = openedPages.get(agentId)
   if (remembered && !remembered.isClosed()) return remembered
 
-  // 2) Любая существующая вкладка этой беседы. Сравнение по id, а не по строке URL:
-  //    ChatGPT дописывает слаг проекта, из-за чего точное совпадение не срабатывало
-  //    и открывалась ещё одна вкладка.
+  // 2) Любая существующая вкладка этой беседы (сравнение по id, а не по строке URL:
+  //    ChatGPT дописывает слаг проекта, из-за чего точное совпадение не срабатывало).
   for (const page of allPages(b)) {
     if (page.isClosed()) continue
     const url = page.url()
@@ -143,7 +160,7 @@ async function findAgentPage(agentId) {
   return page
 }
 
-/** Wait until ChatGPT stops generating: typing+Enter during a response is swallowed. */
+/** Дождаться, пока ChatGPT закончит генерацию: пока идёт ответ, отправка глотается. */
 async function waitIdle(page, timeoutMs = 90000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -164,14 +181,14 @@ async function composerBox(page) {
   return box
 }
 
-/** Clear the composer so a new nudge never concatenates with leftovers. */
+/** Очистить поле ввода, чтобы не склеить новый тычок с мусором прошлого. */
 async function clearComposer(page, box) {
   await box.click()
   await page.keyboard.press('Control+A')
   await page.keyboard.press('Delete')
 }
 
-/** The send counts only when the composer became empty. */
+/** Отправка считается состоявшейся, только когда поле опустело. */
 async function draftEmpty(box) {
   for (let i = 0; i < 12; i++) {
     await new Promise(r => setTimeout(r, 500))
@@ -182,7 +199,7 @@ async function draftEmpty(box) {
 }
 
 async function nudge(page) {
-  if (page.isClosed()) throw new Error('tab closed')
+  if (page.isClosed()) throw new Error('вкладка закрыта')
   await page.bringToFront()
   await waitIdle(page)
   const box = await composerBox(page)
@@ -196,6 +213,7 @@ async function nudge(page) {
     return
   }
 
+  // Enter не сработал — пробуем кнопку отправки.
   const send = page.locator('button[data-testid="send-button"], button[aria-label*="Отправить"], button[aria-label*="Send"]').first()
   if (await send.count() > 0) {
     await send.click().catch(() => {})
@@ -205,12 +223,13 @@ async function nudge(page) {
     }
   }
 
-  // Not sent: wipe the draft so the retry cannot concatenate with it.
+  // Не ушло: чистим поле, чтобы следующая попытка не склеилась с этим текстом.
   await clearComposer(page, box).catch(() => {})
-  throw new Error('nudge not sent: composer stayed non-empty')
+  throw new Error('тычок не отправлен: поле не опустело')
 }
 
 async function scanHub() {
+  await reloadStateIfChanged()
   const agentsDir = join(HUB, 'agents')
   let entries = []
   try { entries = await readdir(agentsDir, { withFileTypes: true }) } catch { return }
@@ -221,7 +240,58 @@ async function scanHub() {
     let task
     try { task = JSON.parse(await readFile(inbox, 'utf8')) } catch { continue }
     if (!task || !task.taskId) continue
-    if (nudged[id] === task.taskId) continue
+
+    // Ответ уже лежит в outbox — ждём оркестратор, тыкать не надо.
+    let answered = false
+    try {
+      const out = JSON.parse(await readFile(join(agentsDir, id, 'outbox.json'), 'utf8'))
+      answered = Boolean(out && out.taskId === task.taskId)
+    } catch {}
+    if (answered) continue
+
+    // Уже тыкали за эту задачу: решаем, повторять ли.
+    if (nudged[id] === task.taskId) {
+      const rs = retryState.get(id)
+      if (!rs || rs.taskId !== task.taskId) {
+        retryState.set(id, { taskId: task.taskId, count: 0, lastAt: Date.now() })
+        continue
+      }
+      if (rs.count >= MAX_RETRIES) {
+        if (rs.count === MAX_RETRIES) {
+          // Повторы исчерпаны. Пишем синтетический ответ, чтобы оркестратор получил
+          // определённость вместо бесконечного ожидания: задача НЕ выполнена.
+          const payload = {
+            taskId: task.taskId,
+            agentId: id,
+            machine: hostname(),
+            status: 'error',
+            text: `агент не ответил после ${MAX_RETRIES} повторов. Вероятная причина: DEVICE_OFFLINE (агент Local Commander недоступен) или RESOURCE_LOCKED (рабочий каталог занят другой операцией — на одно устройство нельзя вести несколько задач сразу). Задача осталась в inbox.`,
+          }
+          try {
+            await writeFile(join(agentsDir, id, 'outbox.json'), JSON.stringify(payload, null, 2), 'utf8')
+            console.log(`[nudger] ${id}: повторы исчерпаны, записан синтетический error-outbox`)
+          } catch (e) {
+            console.error('[nudger] не удалось записать error-outbox:', e.message)
+          }
+          rs.count = MAX_RETRIES + 1
+        }
+        continue
+      }
+      if (Date.now() - rs.lastAt < RETRY_AFTER_MS) continue
+      console.log(`[nudger] ${id}: повтор тычка ${rs.count + 1}/${MAX_RETRIES} по задаче ${task.taskId} (ответа нет)`)
+      try {
+        const page = await findAgentPage(id)
+        if (!page) continue
+        await nudge(page)
+        rs.count += 1
+        rs.lastAt = Date.now()
+      } catch (e) {
+        console.error('[nudger] retry failed:', e.message)
+        openedPages.delete(id)
+      }
+      continue
+    }
+
     console.log(`[nudger] new task ${task.taskId} for ${id}`)
     try {
       const page = await findAgentPage(id)
@@ -229,7 +299,8 @@ async function scanHub() {
       await nudge(page)
       nudged[id] = task.taskId
       await saveState()
-      // one tab per conversation: duplicates and stray service tabs waste memory
+      retryState.set(id, { taskId: task.taskId, count: 0, lastAt: Date.now() })
+      // держим по одной вкладке на беседу: дубли съедают память
       try {
         const bx = await getBrowser()
         await closeForeignDuplicates(bx, new Set(openedPages.values()))
@@ -242,8 +313,12 @@ async function scanHub() {
   }
 }
 
-// Разовая уборка дубликатов при старте — чтобы старые вкладки не висели в памяти.
-try { await closeDuplicateChatTabs(await getBrowser()) } catch (e) { console.error('[nudger] cleanup failed:', e.message) }
+// Разовая уборка при старте — чтобы старые вкладки не висели в памяти.
+try {
+  const b0 = await getBrowser()
+  await closeDuplicateChatTabs(b0)
+  await closeStrayServiceTabs(b0)
+} catch (e) { console.error('[nudger] cleanup failed:', e.message) }
 
 console.log('[nudger] started | hub=', HUB, '| cdp=', CDP, '| nudge=', JSON.stringify(NUDGE))
 while (true) {
