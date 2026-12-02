@@ -105,15 +105,71 @@ async function findAgentPage(agentId) {
   return page
 }
 
+/** Wait until ChatGPT stops generating: typing+Enter during a response is swallowed. */
+async function waitIdle(page, timeoutMs = 90000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const busy = await page.evaluate(() => {
+      const stop = document.querySelector('[data-testid="stop-button"], button[aria-label*="Остановить"], button[aria-label*="Stop"]')
+      const tail = document.body.innerText.slice(-300)
+      return Boolean(stop) || /Stop generating|Остановить ответ|Прервать/i.test(tail)
+    }).catch(() => false)
+    if (!busy) return true
+    await new Promise(r => setTimeout(r, 1000))
+  }
+  return false
+}
+
+async function composerBox(page) {
+  const box = page.locator('div[contenteditable="true"][role="textbox"]').first()
+  await box.waitFor({ state: 'visible', timeout: 30000 })
+  return box
+}
+
+/** Clear the composer so a new nudge never concatenates with leftovers. */
+async function clearComposer(page, box) {
+  await box.click()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.press('Delete')
+}
+
+/** The send counts only when the composer became empty. */
+async function draftEmpty(box) {
+  for (let i = 0; i < 12; i++) {
+    await new Promise(r => setTimeout(r, 500))
+    const draft = await box.innerText().catch(() => 'x')
+    if (draft.trim() === '') return true
+  }
+  return false
+}
+
 async function nudge(page) {
   if (page.isClosed()) throw new Error('tab closed')
   await page.bringToFront()
-  const box = page.locator('div[contenteditable="true"][role="textbox"]').first()
-  await box.waitFor({ state: 'visible', timeout: 30000 }).catch(() => {})
+  await waitIdle(page)
+  const box = await composerBox(page)
+  await clearComposer(page, box)
   await box.click()
   await page.keyboard.type(NUDGE)
   await page.keyboard.press('Enter')
-  console.log('[nudger] nudge sent:', NUDGE)
+
+  if (await draftEmpty(box)) {
+    console.log('[nudger] nudge sent:', NUDGE)
+    return
+  }
+
+  const send = page.locator('button[data-testid="send-button"], button[aria-label*="Отправить"], button[aria-label*="Send"]').first()
+  if (await send.count() > 0) {
+    await send.click().catch(() => {})
+    if (await draftEmpty(box)) {
+      console.log('[nudger] nudge sent via send button:', NUDGE)
+      return
+    }
+  }
+
+  // Not sent: wipe the draft so the retry cannot concatenate with it.
+  await clearComposer(page, box).catch(() => {})
+  throw new Error('nudge not sent: composer stayed non-empty')
 }
 
 async function scanHub() {
