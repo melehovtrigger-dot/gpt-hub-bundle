@@ -2,7 +2,7 @@
 // unit-tested directly with node without loading the dsh tool runtime.
 import { mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { homedir } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { randomBytes } from 'node:crypto'
 
 export const DEFAULT_ROOT = join(homedir(), 'gpt-hub')
@@ -58,7 +58,7 @@ export async function sendTask(root, agentId, prompt, taskId) {
     throw new Error(`agent "${agentId}" already has pending task "${existing.taskId}" — collect it with gpt_hub_wait first`)
   }
   const id = taskId || newTaskId()
-  await writeJson(inbox, { taskId: id, agentId, prompt, sentAt: new Date().toISOString() })
+  await writeJson(inbox, { taskId: id, agentId, machine: hostname(), prompt, sentAt: new Date().toISOString() })
   return { taskId: id, agentId, inbox }
 }
 
@@ -70,6 +70,16 @@ export async function waitResult(root, agentId, taskId, timeoutSec, signal) {
     if (signal && signal.aborted) throw abortError()
     const out = await readJson(outbox)
     if (out && out.taskId === taskId) {
+      // Разграничение машин: ответ обязан прийти с той машины, куда отправляли
+      // задачу. Иначе задание могло уехать на другой ПК из того же аккаунта.
+      const expected = hostname().toLowerCase()
+      const reported = typeof out.machine === 'string' ? out.machine.toLowerCase() : ''
+      if (reported !== '' && reported !== expected) {
+        return {
+          status: 'wrong-machine',
+          text: `ответ помечен машиной "${out.machine}", а задача отправлена на "${hostname()}". Задание НЕ принято (inbox сохранён): ${typeof out.text === 'string' ? out.text : ''}`,
+        }
+      }
       await mkdir(join(root, 'done'), { recursive: true })
       await writeJson(donePath(root, taskId), out)
       const cur = await readJson(inbox)

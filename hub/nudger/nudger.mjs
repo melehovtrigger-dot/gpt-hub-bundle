@@ -1,5 +1,12 @@
 // gpt-hub/nudger/nudger.mjs — background watcher that wakes the ChatGPT chat tab
 // (via Chrome DevTools Protocol) whenever a new task lands in the hub inbox.
+//
+// Утечка вкладок: раньше при несовпадении URL на каждую задачу открывалась НОВАЯ
+// вкладка и они накапливались (память росла). Теперь вкладка агента запоминается и
+// переиспользуется, поиск идёт по id беседы (/c/<uuid>), дубликаты закрываются на старте.
+//
+// Привязка к машине живёт в «Инструкциях проекта» ChatGPT (deviceName), поэтому текст
+// тычка по умолчанию нейтральный. При необходимости задайте свой через GPT_NUDGE_TEXT.
 import { chromium } from 'playwright-core'
 import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -22,7 +29,9 @@ await writeFile(join(HUB, 'nudger', 'nudger.pid'), String(process.pid), 'utf8')
 const agentsFile = join(HUB, 'nudger', 'agents.json')
 let agents = {}
 try { agents = JSON.parse(await readFile(agentsFile, 'utf8')) } catch {}
-let lastNavigateAt = 0
+
+// Открытые нами вкладки: agentId -> page. Переиспользуются, не плодятся.
+const openedPages = new Map()
 
 async function saveState() {
   await mkdir(join(HUB, 'nudger'), { recursive: true })
@@ -37,28 +46,67 @@ async function getBrowser() {
   return browser
 }
 
-async function findAgentPage(browser, agentId) {
+/** id беседы из URL вида /c/<uuid> или /g/g-p-…/c/<uuid>; иначе null. */
+function convIdOf(url) {
+  const m = /\/c\/([0-9a-fA-F-]{8,})/.exec(url || '')
+  return m ? m[1].toLowerCase() : null
+}
+
+function allPages(b) {
+  return b.contexts().flatMap(ctx => ctx.pages())
+}
+
+/** Закрыть дубликаты вкладок одной и той же беседы, оставив по одной. */
+async function closeDuplicateChatTabs(b) {
+  const seen = new Map()
+  let closed = 0
+  for (const page of allPages(b)) {
+    const id = convIdOf(page.url())
+    if (!id) continue
+    if (!seen.has(id)) { seen.set(id, page); continue }
+    try { await page.close(); closed++ } catch {}
+  }
+  if (closed > 0) console.log(`[nudger] closed ${closed} duplicate chat tab(s)`)
+  return closed
+}
+
+async function findAgentPage(agentId) {
+  const b = await getBrowser()
   const targetUrl = agents[agentId]
-  for (const ctx of browser.contexts()) {
-    for (const page of ctx.pages()) {
-      const url = page.url()
-      if (targetUrl && url === targetUrl) return page
-      if (!targetUrl && /chatgpt\.com\/(?:c\/|g\/[^/]+\/c\/)/.test(url)) return page
+  const targetConv = convIdOf(targetUrl)
+
+  // 1) Вкладка, которую мы уже открывали для этого агента, — если жива.
+  const remembered = openedPages.get(agentId)
+  if (remembered && !remembered.isClosed()) return remembered
+
+  // 2) Любая существующая вкладка этой беседы. Сравнение по id, а не по строке URL:
+  //    ChatGPT дописывает слаг проекта, из-за чего точное совпадение не срабатывало
+  //    и открывалась ещё одна вкладка.
+  for (const page of allPages(b)) {
+    if (page.isClosed()) continue
+    const url = page.url()
+    const matched = targetUrl
+      ? (url === targetUrl || (targetConv !== null && convIdOf(url) === targetConv))
+      : /chatgpt\.com\/(?:c\/|g\/[^/]+\/c\/)/.test(url)
+    if (matched) {
+      openedPages.set(agentId, page)
+      return page
     }
   }
-  // No matching tab: auto-open the agent's chat in a new tab (throttled).
+
+  // 3) Ничего нет — открываем ОДНУ вкладку и запоминаем её.
   if (!targetUrl) return null
-  if (Date.now() - lastNavigateAt < 60000) return null
-  lastNavigateAt = Date.now()
-  const ctx = browser.contexts()[0]
+  const ctx = b.contexts()[0]
   if (!ctx) return null
   const page = await ctx.newPage()
+  openedPages.set(agentId, page)
   await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {})
   console.log('[nudger] opened agent tab', agentId, targetUrl)
   return page
 }
 
 async function nudge(page) {
+  if (page.isClosed()) throw new Error('tab closed')
   await page.bringToFront()
   const box = page.locator('div[contenteditable="true"][role="textbox"]').first()
   await box.waitFor({ state: 'visible', timeout: 30000 }).catch(() => {})
@@ -82,17 +130,20 @@ async function scanHub() {
     if (nudged[id] === task.taskId) continue
     console.log(`[nudger] new task ${task.taskId} for ${id}`)
     try {
-      const b = await getBrowser()
-      const page = await findAgentPage(b, id)
-      if (!page) { console.log(`[nudger] no chatgpt.com/c/ tab found`); continue }
+      const page = await findAgentPage(id)
+      if (!page) { console.log(`[nudger] no chatgpt.com/c/ tab found for ${id}`); continue }
       await nudge(page)
       nudged[id] = task.taskId
       await saveState()
     } catch (e) {
       console.error('[nudger] nudge failed:', e.message)
+      openedPages.delete(id) // пересоздадим вкладку в следующий раз
     }
   }
 }
+
+// Разовая уборка дубликатов при старте — чтобы старые вкладки не висели в памяти.
+try { await closeDuplicateChatTabs(await getBrowser()) } catch (e) { console.error('[nudger] cleanup failed:', e.message) }
 
 console.log('[nudger] started | hub=', HUB, '| cdp=', CDP, '| nudge=', JSON.stringify(NUDGE))
 while (true) {
