@@ -1,0 +1,9 @@
+# Runtime state — never commit
+node_modules/
+chrome-profile/
+agents/
+done/
+*.pid
+*.log
+state.json
+.DS_Store

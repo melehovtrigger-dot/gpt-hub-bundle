@@ -1,0 +1,7 @@
+# Reference only: the patch-layer entry install.ps1 appends to ~/.dsh/cordis.patch.yml
+# (install.ps1 writes the real HubPath into root:).
+- insert:
+    - id: dsh-gpt-hub
+      name: "@dsh-external/dsh-gpt-hub"
+      config:
+        root: "<HUB_PATH>"

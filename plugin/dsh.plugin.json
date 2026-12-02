@@ -1,0 +1,11 @@
+{
+  "id": "@dsh-external/dsh-gpt-hub",
+  "version": "0.1.0",
+  "main": "./index.js",
+  "description": "File-hub tools to delegate tasks to ChatGPT chat agents (driven via Local Commander) and collect their answers.",
+  "engines": { "dsh": ">=0.1.1-rc.2" },
+  "contributes": {
+    "tools": ["gpt_hub_send", "gpt_hub_wait", "gpt_hub_list_agents", "gpt_hub_status", "gpt_hub_start"],
+    "skills": []
+  }
+}
