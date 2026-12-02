@@ -70,6 +70,44 @@ async function closeDuplicateChatTabs(b) {
   return closed
 }
 
+/**
+ * Close "foreign duplicates": tabs of the same conversation that are NOT the working
+ * tab of an agent. They appear on double-open/prerender and each one holds memory.
+ */
+async function closeForeignDuplicates(b, keepSet) {
+  const keepIds = new Set()
+  for (const page of keepSet) {
+    const id = convIdOf(page.url())
+    if (id) keepIds.add(id)
+  }
+  let closed = 0
+  for (const page of allPages(b)) {
+    if (page.isClosed() || keepSet.has(page)) continue
+    const id = convIdOf(page.url())
+    if (id && keepIds.has(id)) {
+      try { await page.close(); closed++ } catch {}
+    }
+  }
+  if (closed > 0) console.log(`[nudger] closed ${closed} foreign duplicate tab(s)`)
+  return closed
+}
+
+/**
+ * Close stray ChatGPT service tabs (settings/admin) left over from manual sessions.
+ * Chat tabs and app-internal pages (runner.html, blob:) are left alone.
+ */
+async function closeStrayServiceTabs(b) {
+  let closed = 0
+  for (const page of allPages(b)) {
+    if (page.isClosed()) continue
+    if (/^https:\/\/chatgpt\.com\/(settings|admin)(\/|\?|$)/.test(page.url())) {
+      try { await page.close(); closed++ } catch {}
+    }
+  }
+  if (closed > 0) console.log(`[nudger] closed ${closed} stray service tab(s)`)
+  return closed
+}
+
 async function findAgentPage(agentId) {
   const b = await getBrowser()
   const targetUrl = agents[agentId]
@@ -191,6 +229,12 @@ async function scanHub() {
       await nudge(page)
       nudged[id] = task.taskId
       await saveState()
+      // one tab per conversation: duplicates and stray service tabs waste memory
+      try {
+        const bx = await getBrowser()
+        await closeForeignDuplicates(bx, new Set(openedPages.values()))
+        await closeStrayServiceTabs(bx)
+      } catch {}
     } catch (e) {
       console.error('[nudger] nudge failed:', e.message)
       openedPages.delete(id) // пересоздадим вкладку в следующий раз
