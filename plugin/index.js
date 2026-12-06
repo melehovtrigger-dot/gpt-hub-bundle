@@ -1,6 +1,6 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { resolveRoot, sendTask, waitResult, listAgents, agentStatus, validateAgents } from './hub.mjs'
-import { isCdpUp, isPidAlive, readPidFile, spawnDetached } from './proc.mjs'
+import { cdpHealth, isCdpUp, isPidAlive, readPidFile, spawnDetached } from './proc.mjs'
 import { join } from 'node:path'
 
 export const name = 'dsh-gpt-hub'
@@ -108,6 +108,17 @@ export function apply(ctx, config = {}) {
             ...result,
           }
         },
+      }),
+      defineTool({
+        name: 'gpt_hub_health',
+        description: 'Check hub infrastructure: Chrome CDP, browser page count, nudger process, and agent bindings.',
+        parameters: {},
+        output: JSON_OUTPUT,
+        execute: async () => ({
+          cdp: await cdpHealth(cfg.cdpPort),
+          nudger: { pid: await readPidFile(cfg.nudgerPidFile), running: isPidAlive(await readPidFile(cfg.nudgerPidFile)) },
+          agents: await validateAgents(cfg.root),
+        }),
       }),
       defineTool({
         name: 'gpt_hub_validate_agents',

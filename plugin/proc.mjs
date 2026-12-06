@@ -2,18 +2,38 @@
 // Chrome CDP instance and the nudger watcher. Pure node builtins.
 import { spawn } from 'node:child_process'
 import { get } from 'node:http'
+
+function getJson(port, path, timeoutMs = 3000) {
+  return new Promise((resolve) => {
+    const req = get({ host: '127.0.0.1', port, path, timeout: timeoutMs }, (res) => {
+      let body = ''
+      res.setEncoding('utf8')
+      res.on('data', chunk => { body += chunk })
+      res.on('end', () => {
+        try { resolve(res.statusCode === 200 ? JSON.parse(body) : null) } catch { resolve(null) }
+      })
+    })
+    req.on('error', () => resolve(null))
+    req.on('timeout', () => { req.destroy(); resolve(null) })
+  })
+}
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 
-export function isCdpUp(port, timeoutMs = 2000) {
-  return new Promise((resolve) => {
-    const req = get({ host: '127.0.0.1', port, path: '/json/version', timeout: timeoutMs }, (res) => {
-      res.resume()
-      resolve(res.statusCode === 200)
-    })
-    req.on('error', () => resolve(false))
-    req.on('timeout', () => { req.destroy(); resolve(false) })
-  })
+export async function cdpHealth(port, timeoutMs = 3000) {
+  const version = await getJson(port, '/json/version', timeoutMs)
+  if (!version) return { ok: false, port, reason: 'cdp-unavailable' }
+  const pages = await getJson(port, '/json/list', timeoutMs)
+  return {
+    ok: true,
+    port,
+    browser: typeof version.Browser === 'string' ? version.Browser : null,
+    pageCount: Array.isArray(pages) ? pages.filter(p => p && p.type === 'page').length : null,
+  }
+}
+
+export async function isCdpUp(port, timeoutMs = 2000) {
+  return Boolean((await cdpHealth(port, timeoutMs)).ok)
 }
 
 export function isPidAlive(pid) {
