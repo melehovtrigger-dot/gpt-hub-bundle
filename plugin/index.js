@@ -89,6 +89,34 @@ export function apply(ctx, config = {}) {
         },
       }),
       defineTool({
+        name: 'gpt_hub_batch',
+        description: 'Send independent tasks to multiple registered agents and wait for all results in parallel. Refuses invalid or duplicate agent bindings.',
+        parameters: {
+          tasks: { type: 'array', required: true, description: 'Array of objects: {agent_id, prompt, task_id?}.' },
+          timeout_sec: { type: 'number', description: 'Maximum seconds per task; default 900.' },
+        },
+        output: JSON_OUTPUT,
+        execute: async (args, exec) => {
+          if (!Array.isArray(args.tasks) || args.tasks.length === 0) throw new Error('tasks must be a non-empty array')
+          const ids = args.tasks.map(t => t && t.agent_id)
+          if (new Set(ids).size !== ids.length) throw new Error('batch contains duplicate agent_id values')
+          const bindings = await validateAgents(cfg.root)
+          if (!bindings.ok) throw new Error(`agent bindings invalid: ${bindings.errors.join('; ')}`)
+          const sent = await Promise.all(args.tasks.map(async (task) => {
+            const result = await sendTask(cfg.root, task.agent_id, task.prompt, task.task_id)
+            await logEvent(cfg.root, 'task_sent', { agentId: task.agent_id, taskId: result.taskId, batch: true })
+            return result
+          }))
+          const results = await Promise.all(sent.map(async (task) => {
+            const startedAt = Date.now()
+            const result = await waitResult(cfg.root, task.agentId, task.taskId, args.timeout_sec ?? 900, exec.signal)
+            await logEvent(cfg.root, result.status === 'timeout' ? 'timeout_observed' : 'result_received', { agentId: task.agentId, taskId: task.taskId, status: result.status, durationMs: Date.now() - startedAt, batch: true })
+            return { ...task, ...result, ok: result.status !== 'timeout' }
+          }))
+          return { ok: results.every(r => r.status === 'done'), count: results.length, results }
+        },
+      }),
+      defineTool({
         name: 'gpt_hub_wait',
         description: 'Block until a GPT hub agent finishes a task and returns its answer. Default wait is 900 seconds; a timeout is only observational and does not create an error. Provide the taskId returned by '
           + 'gpt_hub_send. Polls the agent outbox; on completion moves the result to done/ and returns status '
