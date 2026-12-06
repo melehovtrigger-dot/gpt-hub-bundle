@@ -2,7 +2,8 @@
 # ASCII-only source: PowerShell 5.1 reads BOM-less .ps1 as ANSI.
 param(
   [string]$HubPath = (Join-Path $env:USERPROFILE 'gpt-hub'),
-  [string]$DshHome = (Join-Path $env:USERPROFILE '.dsh')
+  [string]$DshHome = (Join-Path $env:USERPROFILE '.dsh'),
+  [switch]$SkipDependencies
 )
 $ErrorActionPreference = 'Stop'
 $src = $PSScriptRoot
@@ -45,11 +46,11 @@ Write-Host "hub installed -> $HubPath"
 
 # 3. nudger dependency (playwright-core)
 $nudgerDir = Join-Path $HubPath 'nudger'
-if (-not (Test-Path (Join-Path $nudgerDir 'node_modules\playwright-core'))) {
+if (-not $SkipDependencies -and -not (Test-Path (Join-Path $nudgerDir 'node_modules\playwright-core'))) {
   Push-Location $nudgerDir
   try { & npm.cmd install --no-audit --no-fund | Out-Host } finally { Pop-Location }
 }
-Write-Host "nudger deps ready"
+if ($SkipDependencies) { Write-Host "dependency install skipped by -SkipDependencies" } else { Write-Host "nudger deps ready" }
 
 # 4. patch-layer entries (idempotent)
 $patchFile = Join-Path $DshHome 'cordis.patch.yml'
