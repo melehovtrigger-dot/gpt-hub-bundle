@@ -53,6 +53,11 @@ export function sleep(ms, signal) {
 export async function sendTask(root, agentId, prompt, taskId) {
   if (!agentId || typeof agentId !== 'string') throw new Error('agentId is required')
   if (!prompt || typeof prompt !== 'string') throw new Error('prompt is required')
+  const bindings = await validateAgents(root)
+  if (!bindings.ok) throw new Error(`agent bindings invalid: ${bindings.errors.join('; ')}`)
+  if (!Object.prototype.hasOwnProperty.call(bindings.agents, agentId)) {
+    throw new Error(`agent "${agentId}" is not registered in nudger/agents.json`)
+  }
   await mkdir(agentDir(root, agentId), { recursive: true })
   const inbox = inboxPath(root, agentId)
   const existing = await readJson(inbox)
@@ -116,6 +121,17 @@ export async function validateAgents(root) {
     }
   }
   return { ok: errors.length === 0, count: Object.keys(raw).length, errors, agents: raw }
+}
+
+export function inspectChatText(agentId, url, text) {
+  const ids = [...new Set((String(text || '').match(/\b[A-Z][A-Z0-9-]*-A\d{3}\b/g) || []))]
+  const expected = agentId.match(/\b[A-Z][A-Z0-9-]*-A\d{3}\b/)?.[0] || agentId
+  const foundExpected = ids.includes(expected)
+  const errors = []
+  if (!foundExpected) errors.push(`expected identity ${expected} not found`)
+  if (ids.length > 1) errors.push(`multiple identities found: ${ids.join(', ')}`)
+  if (!/^https:\/\/chatgpt\.com\/.*\/c\/[0-9a-f-]{8,}/i.test(url || '')) errors.push('invalid conversation URL')
+  return { ok: errors.length === 0, agentId, conversation: /\/c\/([0-9a-f-]{8,})/i.exec(url || '')?.[1] || null, identities: ids, errors }
 }
 
 export async function listAgents(root) {

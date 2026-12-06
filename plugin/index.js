@@ -1,5 +1,5 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { resolveRoot, sendTask, waitResult, listAgents, agentStatus, validateAgents } from './hub.mjs'
+import { resolveRoot, sendTask, waitResult, listAgents, agentStatus, validateAgents, inspectChatText } from './hub.mjs'
 import { cdpHealth, isCdpUp, isPidAlive, readPidFile, spawnDetached } from './proc.mjs'
 import { join } from 'node:path'
 
