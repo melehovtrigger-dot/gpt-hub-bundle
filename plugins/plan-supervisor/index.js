@@ -64,7 +64,22 @@ export function apply(ctx, config = {}) {
              recompute(plan); await save(planPath, plan)
              waves.push(wave.map(x => x.id))
              // This supervisor owns plan state; actual subagent execution is delegated to the companion tool.
-             return { ok: true, status: plan.status, mode: 'prepared', waves, ready: wave, message: 'Items marked in_progress. Run hub_subagent_run for each item; statuses will be finalized automatically.' }
+             const parent = ctx.agents.requireInitiator()
+              const provider = ctx.subagents.list()[0]
+              if (!provider) throw new Error('no subagent provider is registered')
+              const results = await Promise.all(wave.map(async item => {
+                try {
+                  const run = await ctx.subagents.start(provider, { label: `plan item ${item.id}`, parent, signal: exec.signal, prompt: [{ type: 'text', text: `Execute GPT-hub plan item ${item.id} for agent ${item.agent_id || 'assigned agent'}. Use GPT-hub tools and return a concise result.\n\nTask:\n${item.prompt || item.title}` }], agentOptions: { model: 'gpt-5.6-luna' } })
+                  const result = await run.result
+                  await run.dispose()
+                  const status = result.stopReason === 'completed' ? 'completed' : 'blocked'
+                  item.status = status
+                  item.note = result.diagnostic || result.stopReason
+                  return { itemId: item.id, status, output: result.output }
+                } catch (error) { item.status = 'blocked'; item.note = error.message; return { itemId: item.id, status: 'blocked', error: error.message } }
+              }))
+              recompute(plan); await save(planPath, plan)
+              return { ok: results.every(x => x.status === 'completed'), status: plan.status, waves, results, completed: plan.items.filter(x => x.status === 'completed').length, total: plan.items.length, remaining: plan.items.filter(x => x.status !== 'completed') }
            }
            recompute(plan); await save(planPath, plan)
            return { ok: plan.status === 'completed', status: plan.status, waves, completed: plan.items.filter(x => x.status === 'completed').length, total: plan.items.length, remaining: plan.items.filter(x => x.status !== 'completed') }
