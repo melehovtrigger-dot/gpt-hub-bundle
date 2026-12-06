@@ -7,6 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $src = $PSScriptRoot
 $pluginSrc = Join-Path $src 'plugin'
+$extraPluginSrc = Join-Path $src 'plugins'
 $hubSrc    = Join-Path $src 'hub'
 $pluginDst = Join-Path $DshHome 'profiles\node_modules\@dsh-external\dsh-gpt-hub'
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -15,6 +16,18 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 New-Item -ItemType Directory -Force -Path $pluginDst | Out-Null
 Copy-Item (Join-Path $pluginSrc '*') -Destination $pluginDst -Force
 Write-Host "plugin installed -> $pluginDst"
+
+# 1b. companion plugins
+$extraDsts = @(
+  @{ Id = 'dsh-hub-subagents'; Src = (Join-Path $extraPluginSrc 'subagent-dispatcher') },
+  @{ Id = 'dsh-hub-plan-supervisor'; Src = (Join-Path $extraPluginSrc 'plan-supervisor') }
+)
+foreach ($extra in $extraDsts) {
+  $dst = Join-Path $DshHome ("profiles\node_modules\@dsh-external\" + $extra.Id)
+  New-Item -ItemType Directory -Force -Path $dst | Out-Null
+  Copy-Item (Join-Path $extra.Src '*') -Destination $dst -Force
+  Write-Host "companion plugin installed -> $dst"
+}
 
 # 2. hub files (substitute __HUB_ROOT__ and __PC_NAME__ in the docs)
 New-Item -ItemType Directory -Force -Path $HubPath | Out-Null
@@ -37,24 +50,15 @@ if (-not (Test-Path (Join-Path $nudgerDir 'node_modules\playwright-core'))) {
 }
 Write-Host "nudger deps ready"
 
-# 4. patch-layer entry (idempotent)
+# 4. patch-layer entries (idempotent)
 $patchFile = Join-Path $DshHome 'cordis.patch.yml'
 $existing = if (Test-Path $patchFile) { [System.IO.File]::ReadAllText($patchFile) } else { '' }
-if ($existing -notmatch 'dsh-gpt-hub') {
-  $yamlRoot = $HubPath.Replace('\', '\\')
-  $block = @"
-- insert:
-    - id: dsh-gpt-hub
-      name: "@dsh-external/dsh-gpt-hub"
-      config:
-        root: "$yamlRoot"
-"@
-  [System.IO.File]::WriteAllText($patchFile, $existing.TrimEnd() + "`n`n" + $block, $utf8NoBom)
-  Write-Host "patch entry added -> $patchFile"
-} else {
-  Write-Host "patch entry already present"
-}
-
+$yamlRoot = $HubPath.Replace('\', '\\')
+$blocks = @()
+if ($existing -notmatch 'dsh-gpt-hub') { $blocks += "- insert:`n    - id: dsh-gpt-hub`n      name: `"@dsh-external/dsh-gpt-hub`"`n      config:`n        root: `"$yamlRoot`"`n" }
+if ($existing -notmatch 'dsh-hub-subagents') { $blocks += "- insert:`n    - id: dsh-hub-subagents`n      name: `"@dsh-external/dsh-hub-subagents`"`n      config: {}`n" }
+if ($existing -notmatch 'dsh-hub-plan-supervisor') { $blocks += "- insert:`n    - id: dsh-hub-plan-supervisor`n      name: `"@dsh-external/dsh-hub-plan-supervisor`"`n      config:`n        root: `"$yamlRoot`"`n" }
+if ($blocks.Count -gt 0) { [System.IO.File]::WriteAllText($patchFile, $existing.TrimEnd() + "`n`n" + ($blocks -join "`n"), $utf8NoBom); Write-Host "patch entries updated -> $patchFile" } else { Write-Host "patch entries already present" }
 Write-Host ""
 Write-Host "Done. Next steps:"
 Write-Host "  1. Restart dsh."

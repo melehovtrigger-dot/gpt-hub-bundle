@@ -1,0 +1,36 @@
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
+import { join } from 'node:path'
+
+export const name = 'dsh-hub-plan-supervisor'
+export const inject = ['tools']
+const output = { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }] }
+
+function pathOf(root) { return join(root || process.env.USERPROFILE || '.', 'gpt-hub', 'plan.json') }
+async function load(path) { try { return JSON.parse(await readFile(path, 'utf8')) } catch { return null } }
+async function save(path, value) { await mkdir(join(path, '..'), { recursive: true }); const tmp = `${path}.tmp`; await writeFile(tmp, JSON.stringify(value, null, 2) + '\n', 'utf8'); await rename(tmp, path) }
+
+export function apply(ctx, config = {}) {
+  const root = config.root || join(process.env.USERPROFILE || '.', 'gpt-hub')
+  const planPath = join(root, 'plan.json')
+  ctx.effect(() => {
+    const defs = [
+      defineTool({
+        name: 'hub_plan_create',
+        description: 'Create a durable numbered GPT-hub execution plan. The supervisor tracks each item until complete.',
+        parameters: { title: { type: 'string', required: true }, items: { type: 'array', required: true, description: 'Ordered strings or objects with title and optional agent_id.' } },
+        output,
+        execute: async (args) => { const now = new Date().toISOString(); const items = args.items.map((x, i) => typeof x === 'string' ? { id: i + 1, title: x, status: 'pending' } : { id: i + 1, ...x, status: x.status || 'pending' }); const plan = { version: 1, title: args.title, createdAt: now, updatedAt: now, status: 'active', items }; await save(planPath, plan); return { ok: true, path: planPath, plan } }
+      }),
+      defineTool({
+        name: 'hub_plan_update',
+        description: 'Update one plan item. Completion is only reported when every item is completed.',
+        parameters: { item_id: { type: 'number', required: true }, status: { type: 'string', required: true, description: 'pending, in_progress, blocked, or completed' }, note: { type: 'string' }, task_id: { type: 'string' } },
+        output,
+        execute: async (args) => { const plan = await load(planPath); if (!plan) throw new Error('no active plan'); const item = plan.items.find(x => x.id === args.item_id); if (!item) throw new Error(`unknown plan item ${args.item_id}`); item.status = args.status; if (args.note !== undefined) item.note = args.note; if (args.task_id !== undefined) item.taskId = args.task_id; plan.updatedAt = new Date().toISOString(); plan.status = plan.items.every(x => x.status === 'completed') ? 'completed' : plan.items.some(x => x.status === 'blocked') ? 'blocked' : 'active'; await save(planPath, plan); return { ok: true, complete: plan.status === 'completed', plan } }
+      }),
+      defineTool({ name: 'hub_plan_status', description: 'Read the durable plan and report progress until all items are complete.', parameters: {}, output, execute: async () => { const plan = await load(planPath); if (!plan) return { ok: false, status: 'missing', path: planPath }; const done = plan.items.filter(x => x.status === 'completed').length; return { ok: true, path: planPath, status: plan.status, completed: done, total: plan.items.length, remaining: plan.items.filter(x => x.status !== 'completed'), plan } } })
+    ]
+    const ds = defs.map(x => ctx.tools.register(x)); return () => ds.reverse().forEach(x => x())
+  }, 'hub-plan-supervisor.tools')
+}
