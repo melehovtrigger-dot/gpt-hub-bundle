@@ -3,7 +3,7 @@ import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 
 export const name = 'dsh-hub-plan-supervisor'
-export const inject = ['tools']
+export const inject = ['tools', 'subagents', 'agents']
 const output = { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }] }
 
 function pathOf(root) { return join(root || process.env.USERPROFILE || '.', 'gpt-hub', 'plan.json') }
