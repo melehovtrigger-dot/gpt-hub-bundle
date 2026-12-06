@@ -43,6 +43,14 @@ export async function logEvent(root, event, data = {}) {
   }) + '\n', 'utf8')
 }
 
+export async function recentEvents(root, limit = 20) {
+  try {
+    const text = await readFile(join(root, 'events', 'events.jsonl'), 'utf8')
+    const rows = text.split(/\r?\n/).filter(Boolean).slice(-Math.max(1, Math.min(200, Number(limit) || 20)))
+    return rows.map(line => { try { return JSON.parse(line) } catch { return { event: 'invalid_json', line } } })
+  } catch { return [] }
+}
+
 function abortError() { return new Error('aborted') }
 
 export function sleep(ms, signal) {

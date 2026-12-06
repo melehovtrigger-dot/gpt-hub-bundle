@@ -1,5 +1,5 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { resolveRoot, sendTask, waitResult, listAgents, agentStatus, validateAgents, inspectChatText, logEvent } from './hub.mjs'
+import { resolveRoot, sendTask, waitResult, listAgents, agentStatus, validateAgents, inspectChatText, logEvent, recentEvents } from './hub.mjs'
 import { cdpHealth, cdpTargets, isCdpUp, isPidAlive, readPidFile, spawnDetached } from './proc.mjs'
 import { join } from 'node:path'
 
@@ -110,6 +110,15 @@ export function apply(ctx, config = {}) {
             ...result,
           }
         },
+      }),
+      defineTool({
+        name: 'gpt_hub_events',
+        description: 'Read recent structured GPT hub events from events/events.jsonl.',
+        parameters: {
+          limit: { type: 'number', description: 'Number of most recent events, default 20, maximum 200.' },
+        },
+        output: JSON_OUTPUT,
+        execute: async (args) => ({ events: await recentEvents(cfg.root, args.limit ?? 20) }),
       }),
       defineTool({
         name: 'gpt_hub_health',
