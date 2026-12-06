@@ -43,6 +43,30 @@ export async function logEvent(root, event, data = {}) {
   }) + '\n', 'utf8')
 }
 
+export async function eventStats(root) {
+  const events = await recentEvents(root, 200)
+  const stats = { total: 0, sent: 0, received: 0, timeouts: 0, byAgent: {}, averageDurationMs: null }
+  let durationTotal = 0
+  let durationCount = 0
+  for (const e of events) {
+    if (!e || typeof e !== 'object') continue
+    stats.total += 1
+    if (e.event === 'task_sent') stats.sent += 1
+    if (e.event === 'result_received') stats.received += 1
+    if (e.event === 'timeout_observed') stats.timeouts += 1
+    if (typeof e.agentId === 'string') {
+      const row = stats.byAgent[e.agentId] || { sent: 0, received: 0, timeouts: 0 }
+      if (e.event === 'task_sent') row.sent += 1
+      if (e.event === 'result_received') row.received += 1
+      if (e.event === 'timeout_observed') row.timeouts += 1
+      stats.byAgent[e.agentId] = row
+    }
+    if (Number.isFinite(e.durationMs)) { durationTotal += e.durationMs; durationCount += 1 }
+  }
+  stats.averageDurationMs = durationCount ? Math.round(durationTotal / durationCount) : null
+  return stats
+}
+
 export async function recentEvents(root, limit = 20) {
   try {
     const text = await readFile(join(root, 'events', 'events.jsonl'), 'utf8')

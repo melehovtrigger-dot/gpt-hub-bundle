@@ -1,5 +1,5 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { resolveRoot, sendTask, waitResult, listAgents, agentStatus, validateAgents, inspectChatText, logEvent, recentEvents } from './hub.mjs'
+import { resolveRoot, sendTask, waitResult, listAgents, agentStatus, validateAgents, inspectChatText, logEvent, recentEvents, eventStats } from './hub.mjs'
 import { cdpHealth, cdpTargets, isCdpUp, isPidAlive, readPidFile, spawnDetached } from './proc.mjs'
 import { join } from 'node:path'
 
@@ -110,6 +110,13 @@ export function apply(ctx, config = {}) {
             ...result,
           }
         },
+      }),
+      defineTool({
+        name: 'gpt_hub_stats',
+        description: 'Summarize recent GPT hub task events by agent and duration.',
+        parameters: {},
+        output: JSON_OUTPUT,
+        execute: async () => eventStats(cfg.root),
       }),
       defineTool({
         name: 'gpt_hub_events',
