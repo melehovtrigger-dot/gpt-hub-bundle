@@ -100,7 +100,9 @@ export function apply(ctx, config = {}) {
         },
         output: JSON_OUTPUT,
         execute: async (args, exec) => {
-          const result = await waitResult(cfg.root, args.agent_id, args.task_id, args.timeout_sec ?? 900, exec.signal)
+          const startedAt = Date.now()
+           const result = await waitResult(cfg.root, args.agent_id, args.task_id, args.timeout_sec ?? 900, exec.signal)
+           await logEvent(cfg.root, result.status === 'timeout' ? 'timeout_observed' : 'result_received', { agentId: args.agent_id, taskId: args.task_id, status: result.status, durationMs: Date.now() - startedAt })
           return {
             ok: result.status !== 'timeout',
             taskId: args.task_id,
