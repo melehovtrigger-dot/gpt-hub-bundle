@@ -90,13 +90,13 @@ export function apply(ctx, config = {}) {
       }),
       defineTool({
         name: 'gpt_hub_wait',
-        description: 'Block until a GPT hub agent finishes a task and returns its answer. Provide the taskId returned by '
+        description: 'Block until a GPT hub agent finishes a task and returns its answer. Default wait is 900 seconds; a timeout is only observational and does not create an error. Provide the taskId returned by '
           + 'gpt_hub_send. Polls the agent outbox; on completion moves the result to done/ and returns status '
           + '(done|error|timeout) plus the answer text. Honors cancellation.',
         parameters: {
           agent_id: { type: 'string', required: true, description: 'Agent id, e.g. "A001".' },
           task_id: { type: 'string', required: true, description: 'The taskId returned by gpt_hub_send.' },
-          timeout_sec: { type: 'number', description: 'Max seconds to wait; default 300.' },
+          timeout_sec: { type: 'number', description: 'Max seconds to wait; default 900.' },
         },
         output: JSON_OUTPUT,
         execute: async (args, exec) => {

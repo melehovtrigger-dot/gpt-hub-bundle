@@ -63,7 +63,9 @@ export async function sendTask(root, agentId, prompt, taskId) {
 }
 
 export async function waitResult(root, agentId, taskId, timeoutSec, signal) {
-  const deadline = Date.now() + (timeoutSec || 300) * 1000
+  // ChatGPT/UTK permission prompts and long generations can exceed five minutes.
+  // A timeout is only an observation; it must never manufacture an agent error.
+  const deadline = Date.now() + (timeoutSec || 900) * 1000
   const outbox = outboxPath(root, agentId)
   const inbox = inboxPath(root, agentId)
   while (Date.now() < deadline) {

@@ -20,8 +20,8 @@ try { nudged = JSON.parse(await readFile(statePath, 'utf8')) } catch {}
 
 // Автоповтор зависших задач: если ответа нет дольше RETRY_AFTER_MS — тыкаем снова.
 // Раньше задача, на которую чат не ответил (IN_PROGRESS, DEVICE_OFFLINE), висела вечно.
-const RETRY_AFTER_MS = Number(process.env.GPT_RETRY_AFTER_MS || 180000)
-const MAX_RETRIES = Number(process.env.GPT_MAX_RETRIES || 2)
+const RETRY_AFTER_MS = Number(process.env.GPT_RETRY_AFTER_MS || 300000)
+const MAX_RETRIES = Number(process.env.GPT_MAX_RETRIES || 3)
 const retryState = new Map()
 let stateMtime = 0
 
@@ -260,21 +260,9 @@ async function scanHub() {
       }
       if (rs.count >= MAX_RETRIES) {
         if (rs.count === MAX_RETRIES) {
-          // Повторы исчерпаны. Пишем синтетический ответ, чтобы оркестратор получил
-          // определённость вместо бесконечного ожидания: задача НЕ выполнена.
-          const payload = {
-            taskId: task.taskId,
-            agentId: id,
-            machine: hostname(),
-            status: 'error',
-            text: `агент не ответил после ${MAX_RETRIES} повторов. Вероятная причина: DEVICE_OFFLINE (агент Local Commander недоступен) или RESOURCE_LOCKED (рабочий каталог занят другой операцией — на одно устройство нельзя вести несколько задач сразу). Задача осталась в inbox.`,
-          }
-          try {
-            await writeFile(join(agentsDir, id, 'outbox.json'), JSON.stringify(payload, null, 2), 'utf8')
-            console.log(`[nudger] ${id}: повторы исчерпаны, записан синтетический error-outbox`)
-          } catch (e) {
-            console.error('[nudger] не удалось записать error-outbox:', e.message)
-          }
+          // Never manufacture an agent error: the chat may still be generating or
+          // waiting for a user permission choice. Leave inbox intact for recovery.
+          console.log(`[nudger] ${id}: повторы исчерпаны; inbox оставлен для ручного восстановления`)
           rs.count = MAX_RETRIES + 1
         }
         continue
