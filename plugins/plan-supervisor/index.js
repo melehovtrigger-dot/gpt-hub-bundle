@@ -43,6 +43,34 @@ export function apply(ctx, config = {}) {
          execute: async (args) => { const plan = await load(planPath); if (!plan) throw new Error('no active plan'); const item = plan.items.find(x => x.id === args.item_id); if (!item) throw new Error(`unknown plan item ${args.item_id}`); if (item.status !== 'blocked') throw new Error(`plan item ${args.item_id} is not blocked`); item.attempts = Array.isArray(item.attempts) ? item.attempts : []; item.attempts.push({ status: item.status, note: item.note || null, retriedAt: new Date().toISOString() }); item.status = 'pending'; delete item.taskId; delete item.runId; if (args.note !== undefined) item.note = args.note; recompute(plan); await save(planPath, plan); return { ok: true, itemId: item.id, plan } }
        }),
        defineTool({
+         name: 'hub_plan_execute',
+         description: 'Prepare the next dependency-ready wave of a durable plan and mark its items in_progress for GPT-hub subagent execution.',
+         parameters: { max_parallel: { type: 'number', description: 'Maximum concurrent items, default 3, maximum 10.' }, timeout_sec: { type: 'number', description: 'Per-item timeout hint, default 900.' }, retry_blocked: { type: 'boolean', description: 'Reset blocked items once before execution.' } },
+         output,
+         execute: async (args, exec) => {
+           const plan = await load(planPath)
+           if (!plan) return { ok: false, status: 'missing', path: planPath }
+           const max = Math.max(1, Math.min(10, Number(args.max_parallel) || 3))
+           const invalid = plan.items.filter(item => (item.dependsOn || []).some(id => !plan.items.some(x => x.id === id)))
+           if (invalid.length) throw new Error(`unknown dependencies in items: ${invalid.map(x => x.id).join(', ')}`)
+           if (args.retry_blocked) for (const item of plan.items) if (item.status === 'blocked') { item.status = 'pending'; item.attempts = Array.isArray(item.attempts) ? item.attempts : []; item.attempts.push({ status: 'blocked', retriedAt: new Date().toISOString() }) }
+           const waves = []
+           let guard = 0
+           while (guard++ < plan.items.length + 1) {
+             const ready = plan.items.filter(item => item.status === 'pending' && (item.dependsOn || []).every(id => plan.items.some(dep => dep.id === id && dep.status === 'completed')))
+             if (!ready.length) break
+             const wave = ready.slice(0, max)
+             for (const item of wave) item.status = 'in_progress'
+             recompute(plan); await save(planPath, plan)
+             waves.push(wave.map(x => x.id))
+             // This supervisor owns plan state; actual subagent execution is delegated to the companion tool.
+             return { ok: true, status: plan.status, mode: 'prepared', waves, ready: wave, message: 'Items marked in_progress. Run hub_subagent_run for each item; statuses will be finalized automatically.' }
+           }
+           recompute(plan); await save(planPath, plan)
+           return { ok: plan.status === 'completed', status: plan.status, waves, completed: plan.items.filter(x => x.status === 'completed').length, total: plan.items.length, remaining: plan.items.filter(x => x.status !== 'completed') }
+         }
+       }),
+       defineTool({
          name: 'hub_plan_ready',
          description: 'List plan items that are pending and whose dependencies are completed, ready for subagent execution.',
          parameters: {},
