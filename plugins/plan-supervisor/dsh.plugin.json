@@ -1,0 +1,11 @@
+{
+  "id": "@dsh-external/dsh-hub-plan-supervisor",
+  "version": "0.1.0",
+  "main": "./index.js",
+  "description": "Durable dependency-aware plan execution using GPT-hub mailbox agents.",
+  "engines": { "dsh": ">=0.1.1-rc.2" },
+  "contributes": {
+    "tools": ["hub_plan_create", "hub_plan_update", "hub_plan_retry", "hub_plan_execute", "hub_plan_ready", "hub_plan_status"],
+    "skills": []
+  }
+}

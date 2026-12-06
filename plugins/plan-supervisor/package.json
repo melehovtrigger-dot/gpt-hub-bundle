@@ -4,5 +4,6 @@
   "private": true,
   "type": "module",
   "main": "index.js",
+  "exports": { ".": "./index.js", "./mailbox": "./mailbox.mjs" },
   "peerDependencies": { "@deepseek-ai/cordis": "^4.0.1", "@deepseek-ai/dsh-tools": "^0.1.1-rc.2" }
 }

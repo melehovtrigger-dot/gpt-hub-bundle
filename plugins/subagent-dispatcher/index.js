@@ -46,7 +46,7 @@ export function apply(ctx, config = {}) {
           parent,
           signal: exec.signal,
           prompt: [{ type: 'text', text: `You are the dedicated dispatcher for GPT-hub agent ${args.agent_id}. Use only that agent. Send the task through gpt_hub_send, wait with gpt_hub_wait, and return a concise status/result summary. Do not use another agent.\n\nTask:\n${args.prompt}` }],
-          agentOptions: { model: 'gpt-5.6-luna' }
+          agentOptions: { provider: 'codex', model: 'gpt-5.6-luna' }
         })
         return { ok: true, agentId: args.agent_id, provider, runId: run.id }
       }
@@ -60,7 +60,7 @@ export function apply(ctx, config = {}) {
         if (args.plan_item_id !== undefined) await updatePlan(root, args.plan_item_id, 'in_progress')
         const provider = args.provider || ctx.subagents.list()[0]
         if (!provider) throw new Error('no subagent provider is registered')
-        const run = await ctx.subagents.start(provider, { label: `gpt-hub ${args.agent_id}`, parent, signal: exec.signal, prompt: [{ type: 'text', text: `Use only GPT-hub agent ${args.agent_id}. Call gpt_hub_send, then gpt_hub_wait, and return a concise final summary.\n\nTask:\n${args.prompt}` }], agentOptions: { model: 'gpt-5.6-luna' } })
+        const run = await ctx.subagents.start(provider, { label: `gpt-hub ${args.agent_id}`, parent, signal: exec.signal, prompt: [{ type: 'text', text: `Use only GPT-hub agent ${args.agent_id}. Call gpt_hub_send, then gpt_hub_wait, and return a concise final summary.\n\nTask:\n${args.prompt}` }], agentOptions: { provider: 'codex', model: 'gpt-5.6-luna' } })
         const result = await run.result
         await run.dispose()
         const finalStatus = result.stopReason === 'completed' ? 'completed' : 'blocked'

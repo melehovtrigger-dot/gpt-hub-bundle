@@ -26,6 +26,7 @@ foreach ($extra in $extraDsts) {
   $dst = Join-Path $DshHome ("profiles\node_modules\@dsh-external\" + $extra.Id)
   New-Item -ItemType Directory -Force -Path $dst | Out-Null
   Copy-Item (Join-Path $extra.Src '*') -Destination $dst -Force
+  if (-not (Test-Path (Join-Path $dst 'dsh.plugin.json'))) { throw "companion manifest missing: $($extra.Id)" }
   Write-Host "companion plugin installed -> $dst"
 }
 

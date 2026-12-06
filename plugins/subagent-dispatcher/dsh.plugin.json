@@ -1,0 +1,11 @@
+{
+  "id": "@dsh-external/dsh-hub-subagents",
+  "version": "0.1.0",
+  "main": "./index.js",
+  "description": "Dispatches dedicated Harness subagents for GPT-hub ChatGPT agents.",
+  "engines": { "dsh": ">=0.1.1-rc.2" },
+  "contributes": {
+    "tools": ["hub_subagent_start", "hub_subagent_run"],
+    "skills": []
+  }
+}

@@ -1,12 +1,12 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
 import { join } from 'node:path'
+import { sendTask, waitResult, newTaskId, validateAgents } from './mailbox.mjs'
 
 export const name = 'dsh-hub-plan-supervisor'
 export const inject = ['tools', 'subagents', 'agents']
 const output = { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }] }
 
-function pathOf(root) { return join(root || process.env.USERPROFILE || '.', 'gpt-hub', 'plan.json') }
 async function load(path) { try { return JSON.parse(await readFile(path, 'utf8')) } catch { return null } }
 function normalizeStatus(status) { return ['pending', 'in_progress', 'blocked', 'completed'].includes(status) ? status : null }
 function recompute(plan) {
@@ -44,17 +44,27 @@ export function apply(ctx, config = {}) {
        }),
        defineTool({
          name: 'hub_plan_execute',
-         description: 'Prepare the next dependency-ready wave of a durable plan and mark its items in_progress for GPT-hub subagent execution.',
+         description: 'Execute dependency-ready GPT-hub mailbox tasks in bounded parallel waves and trust only matching done outbox results.',
          parameters: { max_parallel: { type: 'number', description: 'Maximum concurrent items, default 3, maximum 10.' }, timeout_sec: { type: 'number', description: 'Per-item timeout hint, default 900.' }, retry_blocked: { type: 'boolean', description: 'Reset blocked items once before execution.' } },
          output,
          execute: async (args, exec) => {
            const plan = await load(planPath)
            if (!plan) return { ok: false, status: 'missing', path: planPath }
-           const max = Math.max(1, Math.min(10, Number(args.max_parallel) || 3))
+           const validation = await validateAgents(root)
+            if (!validation.ok) throw new Error(`GPT-hub bindings invalid: ${validation.errors.join('; ')}`)
+            const max = Math.max(1, Math.min(10, Number(args.max_parallel) || 3))
+            const timeoutSec = Math.max(1, Math.min(3600, Number(args.timeout_sec) || 900))
            const invalid = plan.items.filter(item => (item.dependsOn || []).some(id => !plan.items.some(x => x.id === id)))
            if (invalid.length) throw new Error(`unknown dependencies in items: ${invalid.map(x => x.id).join(', ')}`)
+            const pendingIds = new Set(plan.items.filter(x => x.status !== 'completed').map(x => x.id))
+            const visit = (id, visiting, visited) => { if (visiting.has(id)) return true; if (visited.has(id)) return false; visiting.add(id); const item = plan.items.find(x => x.id === id); for (const dep of item.dependsOn || []) if (pendingIds.has(dep) && visit(dep, visiting, visited)) return true; visiting.delete(id); visited.add(id); return false }
+            const visited = new Set()
+            if (Array.from(pendingIds).some(id => visit(id, new Set(), visited))) throw new Error('plan dependency cycle detected')
+            const invalidAgents = plan.items.filter(x => x.status !== 'completed' && (!x.agent_id || !Object.prototype.hasOwnProperty.call(validation.agents, x.agent_id)))
+            if (invalidAgents.length) throw new Error(`missing/unknown agent_id in plan items: ${invalidAgents.map(x => x.id).join(', ')}`)
            if (args.retry_blocked) for (const item of plan.items) if (item.status === 'blocked') { item.status = 'pending'; item.attempts = Array.isArray(item.attempts) ? item.attempts : []; item.attempts.push({ status: 'blocked', retriedAt: new Date().toISOString() }) }
            const waves = []
+            const allResults = []
            let guard = 0
            while (guard++ < plan.items.length + 1) {
              const ready = plan.items.filter(item => item.status === 'pending' && (item.dependsOn || []).every(id => plan.items.some(dep => dep.id === id && dep.status === 'completed')))
@@ -63,26 +73,33 @@ export function apply(ctx, config = {}) {
              for (const item of wave) item.status = 'in_progress'
              recompute(plan); await save(planPath, plan)
              waves.push(wave.map(x => x.id))
-             // This supervisor owns plan state; actual subagent execution is delegated to the companion tool.
-             const parent = ctx.agents.requireInitiator()
-              const provider = ctx.subagents.list()[0]
-              if (!provider) throw new Error('no subagent provider is registered')
+             // Dispatches actual task to a registered GPT-hub mailbox agent.
+
               const results = await Promise.all(wave.map(async item => {
                 try {
-                  const run = await ctx.subagents.start(provider, { label: `plan item ${item.id}`, parent, signal: exec.signal, prompt: [{ type: 'text', text: `Execute GPT-hub plan item ${item.id} for agent ${item.agent_id || 'assigned agent'}. Use GPT-hub tools and return a concise result.\n\nTask:\n${item.prompt || item.title}` }], agentOptions: { model: 'gpt-5.6-luna' } })
-                  const result = await run.result
-                  await run.dispose()
-                  const status = result.stopReason === 'completed' ? 'completed' : 'blocked'
+                  if (!item.agent_id) throw new Error('plan item has no agent_id')
+                  const taskId = newTaskId()
+                  const task = `${item.prompt || item.title}\n\nPlan item: ${item.id}. When finished, report your result through the normal GPT-hub agent flow.`
+                  await sendTask(root, item.agent_id, task, taskId)
+                  item.taskId = taskId
+                  await save(planPath, plan)
+                  const result = await waitResult(root, item.agent_id, taskId, timeoutSec, exec.signal)
+                  const status = result.status === 'done' ? 'completed' : 'blocked'
                   item.status = status
-                  item.note = result.diagnostic || result.stopReason
-                  return { itemId: item.id, status, output: result.output }
-                } catch (error) { item.status = 'blocked'; item.note = error.message; return { itemId: item.id, status: 'blocked', error: error.message } }
+                  item.note = result.status === 'done' ? result.text : `GPT-hub result status: ${result.status}`
+                  return { itemId: item.id, agentId: item.agent_id, taskId, status, result: result.text }
+                } catch (error) {
+                  item.status = 'blocked'
+                  item.note = error.message
+                  return { itemId: item.id, agentId: item.agent_id || null, status: 'blocked', error: error.message }
+                }
               }))
+              allResults.push(...results)
               recompute(plan); await save(planPath, plan)
-              return { ok: results.every(x => x.status === 'completed'), status: plan.status, waves, results, completed: plan.items.filter(x => x.status === 'completed').length, total: plan.items.length, remaining: plan.items.filter(x => x.status !== 'completed') }
+              // Loop again to unlock any dependencies completed in this wave.
            }
            recompute(plan); await save(planPath, plan)
-           return { ok: plan.status === 'completed', status: plan.status, waves, completed: plan.items.filter(x => x.status === 'completed').length, total: plan.items.length, remaining: plan.items.filter(x => x.status !== 'completed') }
+           return { ok: plan.status === 'completed', status: plan.status, waves, results: allResults, completed: plan.items.filter(x => x.status === 'completed').length, total: plan.items.length, remaining: plan.items.filter(x => x.status !== 'completed') }
          }
        }),
        defineTool({
