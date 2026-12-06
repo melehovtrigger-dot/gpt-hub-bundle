@@ -42,6 +42,13 @@ export function apply(ctx, config = {}) {
          output,
          execute: async (args) => { const plan = await load(planPath); if (!plan) throw new Error('no active plan'); const item = plan.items.find(x => x.id === args.item_id); if (!item) throw new Error(`unknown plan item ${args.item_id}`); if (item.status !== 'blocked') throw new Error(`plan item ${args.item_id} is not blocked`); item.attempts = Array.isArray(item.attempts) ? item.attempts : []; item.attempts.push({ status: item.status, note: item.note || null, retriedAt: new Date().toISOString() }); item.status = 'pending'; delete item.taskId; delete item.runId; if (args.note !== undefined) item.note = args.note; recompute(plan); await save(planPath, plan); return { ok: true, itemId: item.id, plan } }
        }),
+       defineTool({
+         name: 'hub_plan_ready',
+         description: 'List plan items that are pending and whose dependencies are completed, ready for subagent execution.',
+         parameters: {},
+         output,
+         execute: async () => { const plan = await load(planPath); if (!plan) return { ok: false, status: 'missing', ready: [] }; const ready = plan.items.filter(item => item.status === 'pending' && (item.dependsOn || []).every(id => plan.items.some(dep => dep.id === id && dep.status === 'completed'))); return { ok: true, status: plan.status, ready } }
+       }),
        defineTool({ name: 'hub_plan_status', description: 'Read the durable plan and report progress until all items are complete.', parameters: {}, output, execute: async () => { const plan = await load(planPath); if (!plan) return { ok: false, status: 'missing', path: planPath }; recompute(plan); const done = plan.items.filter(x => x.status === 'completed').length; return { ok: true, path: planPath, status: plan.status, completed: done, total: plan.items.length, remaining: plan.items.filter(x => x.status !== 'completed'), plan } } })
     ]
     const ds = defs.map(x => ctx.tools.register(x)); return () => ds.reverse().forEach(x => x())
