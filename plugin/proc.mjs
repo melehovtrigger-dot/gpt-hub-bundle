@@ -20,6 +20,11 @@ function getJson(port, path, timeoutMs = 3000) {
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 
+export async function cdpTargets(port, timeoutMs = 3000) {
+  const pages = await getJson(port, '/json/list', timeoutMs)
+  return Array.isArray(pages) ? pages : []
+}
+
 export async function cdpHealth(port, timeoutMs = 3000) {
   const version = await getJson(port, '/json/version', timeoutMs)
   if (!version) return { ok: false, port, reason: 'cdp-unavailable' }

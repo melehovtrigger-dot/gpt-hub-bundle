@@ -1,6 +1,6 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { resolveRoot, sendTask, waitResult, listAgents, agentStatus, validateAgents, inspectChatText } from './hub.mjs'
-import { cdpHealth, isCdpUp, isPidAlive, readPidFile, spawnDetached } from './proc.mjs'
+import { cdpHealth, cdpTargets, isCdpUp, isPidAlive, readPidFile, spawnDetached } from './proc.mjs'
 import { join } from 'node:path'
 
 export const name = 'dsh-gpt-hub'
@@ -119,6 +119,23 @@ export function apply(ctx, config = {}) {
           nudger: { pid: await readPidFile(cfg.nudgerPidFile), running: isPidAlive(await readPidFile(cfg.nudgerPidFile)) },
           agents: await validateAgents(cfg.root),
         }),
+      }),
+      defineTool({
+        name: 'gpt_hub_chat_health',
+        description: 'Check whether every configured agent conversation has an open Chrome CDP page; does not click or approve anything.',
+        parameters: {},
+        output: JSON_OUTPUT,
+        execute: async () => {
+          const bindings = await validateAgents(cfg.root)
+          const targets = await cdpTargets(cfg.cdpPort)
+          const pages = targets.filter(t => t && t.type === 'page')
+          const rows = Object.entries(bindings.agents || {}).map(([agentId, url]) => {
+            const id = /\/c\/([0-9a-f-]{8,})/i.exec(url)?.[1]?.toLowerCase() || null
+            const page = pages.find(t => id && typeof t.url === 'string' && /\/c\/([0-9a-f-]{8,})/i.exec(t.url)?.[1]?.toLowerCase() === id)
+            return { agentId, conversation: id, open: Boolean(page), url: page?.url || null }
+          })
+          return { ok: bindings.ok && rows.every(r => r.open), cdpPages: pages.length, agents: rows, bindingErrors: bindings.errors }
+        },
       }),
       defineTool({
         name: 'gpt_hub_validate_agents',
