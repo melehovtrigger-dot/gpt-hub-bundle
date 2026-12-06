@@ -1,5 +1,5 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { resolveRoot, sendTask, waitResult, listAgents, agentStatus } from './hub.mjs'
+import { resolveRoot, sendTask, waitResult, listAgents, agentStatus, validateAgents } from './hub.mjs'
 import { isCdpUp, isPidAlive, readPidFile, spawnDetached } from './proc.mjs'
 import { join } from 'node:path'
 
@@ -108,6 +108,13 @@ export function apply(ctx, config = {}) {
             ...result,
           }
         },
+      }),
+      defineTool({
+        name: 'gpt_hub_validate_agents',
+        description: 'Validate agents.json: URL format and duplicate conversation ids before sending work.',
+        parameters: {},
+        output: JSON_OUTPUT,
+        execute: async () => validateAgents(cfg.root),
       }),
       defineTool({
         name: 'gpt_hub_list_agents',

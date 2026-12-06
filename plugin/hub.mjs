@@ -1,6 +1,6 @@
 // Zero-dependency core for the gpt-hub file mailbox. Pure node:fs, so it can be
 // unit-tested directly with node without loading the dsh tool runtime.
-import { mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile, rm, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir, hostname } from 'node:os'
 import { randomBytes } from 'node:crypto'
@@ -27,7 +27,9 @@ async function readJson(path) {
 }
 
 async function writeJson(path, value) {
-  await writeFile(path, JSON.stringify(value, null, 2) + '\n', 'utf8')
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  await writeFile(tmp, JSON.stringify(value, null, 2) + '\n', 'utf8')
+  await rename(tmp, path)
 }
 
 export function newTaskId() {
@@ -95,6 +97,25 @@ export async function waitResult(root, agentId, taskId, timeoutSec, signal) {
     await sleep(3000, signal)
   }
   return { status: 'timeout', text: '' }
+}
+
+export async function validateAgents(root) {
+  const path = join(root, 'nudger', 'agents.json')
+  const raw = await readJson(path)
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, errors: ['agents.json missing or invalid'] }
+  const errors = []
+  const seen = new Map()
+  for (const [agentId, url] of Object.entries(raw)) {
+    if (!/^[-A-Z0-9]+$/.test(agentId)) errors.push(`${agentId}: invalid agent id`)
+    if (typeof url !== 'string' || !/^https:\/\/chatgpt\.com\/.*\/c\/[0-9a-f-]{8,}/i.test(url)) errors.push(`${agentId}: invalid ChatGPT conversation URL`)
+    const m = typeof url === 'string' ? /\/c\/([0-9a-f-]{8,})/i.exec(url) : null
+    if (m) {
+      const previous = seen.get(m[1].toLowerCase())
+      if (previous) errors.push(`${agentId}: duplicate conversation with ${previous}`)
+      else seen.set(m[1].toLowerCase(), agentId)
+    }
+  }
+  return { ok: errors.length === 0, count: Object.keys(raw).length, errors, agents: raw }
 }
 
 export async function listAgents(root) {
