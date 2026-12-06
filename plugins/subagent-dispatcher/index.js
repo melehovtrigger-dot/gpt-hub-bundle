@@ -24,7 +24,8 @@ async function updatePlan(root, itemId, status, note) {
   } catch (error) { return { ok: false, error: error.message } }
 }
 
-export function apply(ctx) {
+export function apply(ctx, config = {}) {
+  const root = config.root || join(process.env.USERPROFILE || '.', 'gpt-hub')
   ctx.effect(() => {
     const definitions = [defineTool({
       name: 'hub_subagent_start',
@@ -56,7 +57,6 @@ export function apply(ctx) {
       output,
       execute: async (args, exec) => {
         const parent = ctx.agents.requireInitiator()
-        const root = process.env.USERPROFILE ? join(process.env.USERPROFILE, 'gpt-hub') : join('.', 'gpt-hub')
         if (args.plan_item_id !== undefined) await updatePlan(root, args.plan_item_id, 'in_progress')
         const provider = args.provider || ctx.subagents.list()[0]
         if (!provider) throw new Error('no subagent provider is registered')
