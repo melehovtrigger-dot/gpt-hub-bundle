@@ -98,22 +98,24 @@ export function apply(ctx, config = {}) {
         output: JSON_OUTPUT,
         execute: async (args, exec) => {
           if (!Array.isArray(args.tasks) || args.tasks.length === 0) throw new Error('tasks must be a non-empty array')
+          if (args.tasks.length > 10) throw new Error('batch is limited to 10 tasks')
+          const batchId = `b-${Date.now()}`
           const ids = args.tasks.map(t => t && t.agent_id)
           if (new Set(ids).size !== ids.length) throw new Error('batch contains duplicate agent_id values')
           const bindings = await validateAgents(cfg.root)
           if (!bindings.ok) throw new Error(`agent bindings invalid: ${bindings.errors.join('; ')}`)
           const sent = await Promise.all(args.tasks.map(async (task) => {
             const result = await sendTask(cfg.root, task.agent_id, task.prompt, task.task_id)
-            await logEvent(cfg.root, 'task_sent', { agentId: task.agent_id, taskId: result.taskId, batch: true })
+            await logEvent(cfg.root, 'task_sent', { agentId: task.agent_id, taskId: result.taskId, batch: true, batchId })
             return result
           }))
           const results = await Promise.all(sent.map(async (task) => {
             const startedAt = Date.now()
             const result = await waitResult(cfg.root, task.agentId, task.taskId, args.timeout_sec ?? 900, exec.signal)
-            await logEvent(cfg.root, result.status === 'timeout' ? 'timeout_observed' : 'result_received', { agentId: task.agentId, taskId: task.taskId, status: result.status, durationMs: Date.now() - startedAt, batch: true })
+            await logEvent(cfg.root, result.status === 'timeout' ? 'timeout_observed' : 'result_received', { agentId: task.agentId, taskId: task.taskId, status: result.status, durationMs: Date.now() - startedAt, batch: true, batchId })
             return { ...task, ...result, ok: result.status !== 'timeout' }
           }))
-          return { ok: results.every(r => r.status === 'done'), count: results.length, results }
+          return { ok: results.every(r => r.status === 'done'), batchId, count: results.length, results }
         },
       }),
       defineTool({
