@@ -1,5 +1,5 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { resolveRoot, sendTask, waitResult, listAgents, agentStatus, validateAgents, inspectChatText } from './hub.mjs'
+import { resolveRoot, sendTask, waitResult, listAgents, agentStatus, validateAgents, inspectChatText, logEvent } from './hub.mjs'
 import { cdpHealth, cdpTargets, isCdpUp, isPidAlive, readPidFile, spawnDetached } from './proc.mjs'
 import { join } from 'node:path'
 
@@ -100,7 +100,7 @@ export function apply(ctx, config = {}) {
         },
         output: JSON_OUTPUT,
         execute: async (args, exec) => {
-          const result = await waitResult(cfg.root, args.agent_id, args.task_id, args.timeout_sec ?? 300, exec.signal)
+          const result = await waitResult(cfg.root, args.agent_id, args.task_id, args.timeout_sec ?? 900, exec.signal)
           return {
             ok: result.status !== 'timeout',
             taskId: args.task_id,

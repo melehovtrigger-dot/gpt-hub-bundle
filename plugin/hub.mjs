@@ -1,6 +1,6 @@
 // Zero-dependency core for the gpt-hub file mailbox. Pure node:fs, so it can be
 // unit-tested directly with node without loading the dsh tool runtime.
-import { mkdir, readdir, readFile, writeFile, rm, rename } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile, rm, rename, appendFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir, hostname } from 'node:os'
 import { randomBytes } from 'node:crypto'
@@ -34,6 +34,13 @@ async function writeJson(path, value) {
 
 export function newTaskId() {
   return `t-${Date.now()}-${randomBytes(3).toString('hex')}`
+}
+
+export async function logEvent(root, event, data = {}) {
+  await mkdir(join(root, 'events'), { recursive: true })
+  await appendFile(join(root, 'events', 'events.jsonl'), JSON.stringify({
+    time: new Date().toISOString(), event, ...data,
+  }) + '\n', 'utf8')
 }
 
 function abortError() { return new Error('aborted') }
